@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Langsommar profiler</title>
+<style>
+:root {
+  --bg: #f4f1ea; --panel: #fffdf8; --ink: #23201b; --mute: #7a7366; --line: #ddd6c8;
+  --cpu: #2f6f8f; --gpu: #c2622d; --good: #4d8a4a; --bad: #b8372e; --sel: #e9c46a;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #16181a; --panel: #1e2124; --ink: #e6e2d8; --mute: #8d887c; --line: #33373b;
+          --cpu: #6fb3d2; --gpu: #e8905c; --good: #7fc47a; --bad: #ef6b60; --sel: #e9c46a; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.45 system-ui, sans-serif; }
+header { display: flex; align-items: baseline; gap: 16px; padding: 12px 16px; flex-wrap: wrap; }
+h1 { font-size: 15px; margin: 0; letter-spacing: .02em; }
+h2 { font-size: 11px; margin: 0 0 6px; text-transform: uppercase; letter-spacing: .08em; color: var(--mute); font-weight: 600; }
+button, select, input { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 3px 9px; }
+button { cursor: pointer; }
+button.on { background: var(--sel); color: #23201b; border-color: var(--sel); }
+a { color: var(--cpu); }
+main { display: grid; gap: 12px; padding: 0 16px 24px; grid-template-columns: minmax(0, 1fr); }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; min-width: 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 8px; }
+.tile { border: 1px solid var(--line); border-radius: 5px; padding: 6px 9px; }
+.tile b { display: block; font: 600 19px/1.2 var(--mono); }
+.tile span { color: var(--mute); font-size: 11px; }
+canvas { display: block; width: 100%; }
+.two { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+table { border-collapse: collapse; width: 100%; font: 12px/1.5 var(--mono); }
+th { text-align: right; color: var(--mute); font-weight: 500; padding: 0 6px; }
+th:first-child, td:first-child { text-align: left; }
+td { text-align: right; padding: 0 6px; white-space: nowrap; border-top: 1px solid var(--line); position: relative; }
+td .bar { position: absolute; left: 0; bottom: 0; height: 2px; }
+.scroll { max-height: 420px; overflow: auto; }
+.mute { color: var(--mute); }
+.over { color: var(--bad); }
+#tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--bg); padding: 3px 7px; border-radius: 4px; font: 12px var(--mono); display: none; z-index: 5; white-space: nowrap; }
+#hitches button { margin: 0 4px 4px 0; font: 12px var(--mono); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Langsommar profiler</h1>
+  <span id="status" class="mute">connecting…</span>
+  <span style="flex:1"></span>
+  <label class="mute">budget <select id="budget"><option>8.3</option><option selected>16.7</option><option>33.3</option></select> ms</label>
+  <button id="pause">Pause</button>
+  <button id="live" class="on">Follow newest</button>
+  <a href="/trace.json" download="langsommar-trace.json">Perfetto trace</a>
+  <a href="/report.json" target="_blank">report.json</a>
+</header>
+<main>
+  <section><div class="tiles" id="tiles"></div></section>
+  <section>
+    <h2>Frame time — last <span id="nframes">0</span> frames <span class="mute">(click a frame to pin it; blue CPU frame, orange GPU busy)</span></h2>
+    <canvas id="graph" height="150"></canvas>
+  </section>
+  <section>
+    <h2>Frame <span id="fidx">–</span> <span class="mute" id="fsub"></span></h2>
+    <canvas id="flame" height="120"></canvas>
+  </section>
+  <div class="two">
+    <section><h2>GPU passes <span class="mute">(per frame, in pass order)</span></h2><div class="scroll"><table id="gpu"></table></div></section>
+    <section><h2>CPU scopes <span class="mute">(per frame, slowest first)</span></h2><div class="scroll"><table id="cpu"></table></div></section>
+  </div>
+  <div class="two">
+    <section><h2>Counters <span class="mute">(median · pinned frame)</span></h2><div class="scroll"><table id="counters"></table></div></section>
+    <section><h2>Hitches <span class="mute">(frames over 2× the median, kept whole)</span></h2><div id="hitches" class="mute">none</div></section>
+  </div>
+</main>
+<div id="tip"></div>
+<script>
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let paused = false, follow = true, pinned = null, summary = null, frame = null, hits = [];
+const fmt = (v, d = 2) => v.toFixed(d);
+
+function sizeCanvas(c) {
+  const dpr = devicePixelRatio || 1, w = c.clientWidth, h = +c.getAttribute('height');
+  if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  c.style.height = h + 'px';
+  const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  return [g, w, h];
+}
+
+function drawGraph() {
+  const [g, w, h] = sizeCanvas($('graph'));
+  if (!summary) return;
+  const fr = summary.frames, budget = +$('budget').value;
+  const sorted = fr.map(f => f[1]).sort((a, b) => a - b);
+  const top = Math.max(budget * 1.25, (sorted[Math.floor(sorted.length * 0.98)] || 1) * 1.2);
+  const bw = w / Math.max(fr.length, 1);
+  g.fillStyle = css('--cpu');
+  fr.forEach((f, i) => { const y = Math.min(1, f[1] / top) * (h - 14); g.fillRect(i * bw, h - y, Math.max(1, bw - 0.5), y); });
+  g.fillStyle = css('--gpu');
+  fr.forEach((f, i) => { if (f[2] > 0) { const y = Math.min(1, f[2] / top) * (h - 14); g.fillRect(i * bw, h - y, Math.max(1, bw * 0.45), y); } });
+  g.fillStyle = css('--bad');
+  fr.forEach((f, i) => { if (f[1] > top) g.fillRect(i * bw, 0, Math.max(1, bw), 3); });
+  const by = h - budget / top * (h - 14);
+  g.strokeStyle = css('--good'); g.setLineDash([4, 3]); g.beginPath(); g.moveTo(0, by); g.lineTo(w, by); g.stroke(); g.setLineDash([]);
+  g.fillStyle = css('--mute'); g.font = '11px ' + css('--mono');
+  g.fillText(budget + ' ms', 4, by - 3); g.fillText(fmt(top, 1) + ' ms', 4, 11);
+  if (frame) {
+    const i = fr.findIndex(f => f[0] === frame.index);
+    if (i >= 0) { g.strokeStyle = css('--sel'); g.lineWidth = 2; g.strokeRect(i * bw, 1, Math.max(2, bw), h - 2); g.lineWidth = 1; }
+  }
+}
+
+let flameRects = [];
+function drawFlame() {
+  const c = $('flame');
+  flameRects = [];
+  if (!frame) { sizeCanvas(c); return; }
+  const threads = [...new Set(frame.spans.map(s => s[1]))].sort((a, b) => a - b);
+  const depthOf = t => Math.max(0, ...frame.spans.filter(s => s[1] === t).map(s => s[2])) + 1;
+  const gpuDepth = frame.gpu.length ? Math.max(...frame.gpu.map(s => s[1])) + 1 : 0;
+  const row = 17, pad = 16;
+  let rows = 0; const base = {};
+  threads.forEach(t => { base[t] = rows; rows += depthOf(t); });
+  const height = rows * row + threads.length * pad + (gpuDepth ? gpuDepth * row + pad : 0) + 18;
+  c.setAttribute('height', Math.max(60, height));
+  const [g, w] = sizeCanvas(c);
+  const gpuEnd = frame.gpu.reduce((m, s) => Math.max(m, s[2] + s[3]), 0);
+  const span = Math.max(frame.ms, gpuEnd, 0.001), sx = w / span;
+  g.font = '11px ' + css('--mono'); g.textBaseline = 'middle';
+  const box = (x, y, bw, label, ms, col, extra) => {
+    g.fillStyle = col; g.globalAlpha = 0.85; g.fillRect(x, y, Math.max(1, bw - 1), row - 2); g.globalAlpha = 1;
+    if (bw > 30) { g.save(); g.beginPath(); g.rect(x, y, bw - 2, row); g.clip(); g.fillStyle = '#fff'; g.fillText(label + ' ' + fmt(ms) , x + 3, y + row / 2 - 1); g.restore(); }
+    flameRects.push([x, y, Math.max(1, bw), row, label + ' — ' + fmt(ms, 3) + ' ms' + (extra || '')]);
+  };
+  let y = 14;
+  threads.forEach((t, ti) => {
+    g.fillStyle = css('--mute'); g.fillText(frame.threads[t] || ('thread ' + t), 0, y - 7);
+    frame.spans.filter(s => s[1] === t).forEach(s => {
+      // Spans from a worker may have started before this frame did.
+      const x0 = Math.max(0, s[3]) * sx;
+      box(x0, y + s[2] * row, Math.min(w - x0, s[4] * sx), s[0], s[4], css('--cpu'), s[5] ? ', ' + s[5] + ' allocs' : '');
+    });
+    y += depthOf(t) * row + pad;
+  });
+  if (gpuDepth) {
+    g.fillStyle = css('--mute'); g.fillText('GPU (its own clock: durations compare, positions do not)', 0, y - 7);
+    frame.gpu.forEach(s => box(s[2] * sx, y + s[1] * row, s[3] * sx, s[0], s[3], css('--gpu')));
+  }
+  $('fidx').textContent = frame.index;
+  $('fsub').textContent = `${fmt(frame.ms)} ms CPU frame · ${fmt(frame.gpu_ms)} ms GPU · ${frame.allocs} allocations · ${(frame.bytes / 1024).toFixed(1)} KiB`;
+}
+
+function table(el, head, rows) {
+  el.innerHTML = '<tr>' + head.map(h => `<th>${h}</th>`).join('') + '</tr>' + rows.join('');
+}
+
+function drawTables() {
+  if (!summary) return;
+  const r = summary.report, budget = +$('budget').value;
+  const cls = v => v > budget ? 'over' : '';
+  const tile = (v, label, c = '') => `<div class="tile"><b class="${c}">${v}</b><span>${label}</span></div>`;
+  $('tiles').innerHTML =
+    tile(r.median_ms ? fmt(1000 / r.median_ms, 1) : '–', 'fps (median)') +
+    tile(fmt(r.median_ms), 'frame ms median', cls(r.median_ms)) +
+    tile(fmt(r.p95_ms), 'p95', cls(r.p95_ms)) + tile(fmt(r.p99_ms), 'p99', cls(r.p99_ms)) +
+    tile(fmt(r.max_ms), 'max', cls(r.max_ms)) +
+    tile(fmt(r.gpu_median_ms), 'GPU ms median', cls(r.gpu_median_ms)) +
+    tile(Math.round(r.allocs_per_frame), 'allocations / frame') +
+    tile((r.bytes_per_frame / 1024).toFixed(1), 'KiB / frame') +
+    tile((summary.live_bytes / 1048576).toFixed(0), 'MiB live heap') +
+    tile((summary.peak_bytes / 1048576).toFixed(0), 'MiB peak heap');
+  $('nframes').textContent = summary.frames.length;
+  const bar = (v, max, col) => `<span class="bar" style="width:${Math.min(100, v / max * 100)}%;background:var(${col})"></span>`;
+  const gmax = Math.max(0.001, ...r.gpu.map(s => s.median_ms));
+  table($('gpu'), ['pass', 'median', 'p95', 'max', '% of GPU'], r.gpu.map(s =>
+    `<tr><td>${'&nbsp;&nbsp;'.repeat(s.depth)}${s.name}${bar(s.median_ms, gmax, '--gpu')}</td><td>${fmt(s.median_ms, 3)}</td><td>${fmt(s.p95_ms, 3)}</td><td>${fmt(s.max_ms, 3)}</td><td>${s.depth === 0 && r.gpu_median_ms ? fmt(s.median_ms / r.gpu_median_ms * 100, 1) : ''}</td></tr>`));
+  const cmax = Math.max(0.001, ...r.cpu.map(s => s.median_ms));
+  table($('cpu'), ['scope', 'median', 'p95', 'max', 'calls', 'allocs'], r.cpu.map(s =>
+    `<tr><td>${'&nbsp;&nbsp;'.repeat(s.depth)}${s.name}${bar(s.median_ms, cmax, '--cpu')}</td><td>${fmt(s.median_ms, 3)}</td><td>${fmt(s.p95_ms, 3)}</td><td>${fmt(s.max_ms, 3)}</td><td>${fmt(s.calls, 1)}</td><td>${fmt(s.allocs, 1)}</td></tr>`));
+  const fc = frame ? frame.counters : {};
+  table($('counters'), ['counter', 'median', 'this frame'], Object.entries(r.counters).map(([k, v]) =>
+    `<tr><td>${k}</td><td>${Math.round(v).toLocaleString()}</td><td>${k in fc ? Math.round(fc[k]).toLocaleString() : ''}</td></tr>`));
+  $('hitches').innerHTML = hits.length ? hits.map(h =>
+    `<button data-i="${h.index}">#${h.index} · ${fmt(h.ms, 1)} ms${h.worst ? ' · ' + h.worst : ''}</button>`).join('') : 'none';
+}
+
+async function get(path) { const r = await fetch(path); return r.json(); }
+
+async function tick() {
+  if (!paused) {
+    try {
+      summary = await get('/api/summary');
+      hits = await get('/api/hitches');
+      if (follow || pinned === null) frame = await get('/api/frame');
+      $('status').textContent = 'live';
+    } catch (e) { $('status').textContent = 'disconnected'; }
+    drawGraph(); drawFlame(); drawTables();
+  }
+  setTimeout(tick, 400);
+}
+
+async function pin(i) {
+  const f = await get('/api/frame?i=' + i);
+  if (!f) return;
+  pinned = i; follow = false; frame = f; $('live').classList.remove('on');
+  drawGraph(); drawFlame(); drawTables();
+}
+
+$('graph').addEventListener('click', e => {
+  if (!summary || !summary.frames.length) return;
+  const r = e.target.getBoundingClientRect();
+  const i = Math.floor((e.clientX - r.left) / r.width * summary.frames.length);
+  pin(summary.frames[Math.max(0, Math.min(summary.frames.length - 1, i))][0]);
+});
+$('hitches').addEventListener('click', e => { if (e.target.dataset.i) pin(+e.target.dataset.i); });
+$('pause').onclick = () => { paused = !paused; $('pause').classList.toggle('on', paused); $('pause').textContent = paused ? 'Paused' : 'Pause'; };
+$('live').onclick = () => { follow = true; pinned = null; $('live').classList.add('on'); };
+$('budget').onchange = () => { drawGraph(); drawTables(); };
+$('flame').addEventListener('mousemove', e => {
+  const r = e.target.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, tip = $('tip');
+  const hit = flameRects.findLast(q => x >= q[0] && x <= q[0] + q[2] && y >= q[1] && y <= q[1] + q[3]);
+  if (hit) { tip.textContent = hit[4]; tip.style.display = 'block'; tip.style.left = Math.min(innerWidth - tip.offsetWidth - 8, e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 14) + 'px'; }
+  else tip.style.display = 'none';
+});
+$('flame').addEventListener('mouseleave', () => $('tip').style.display = 'none');
+addEventListener('resize', () => { drawGraph(); drawFlame(); });
+tick();
+</script>
+</body>
+</html>

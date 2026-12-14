@@ -1,0 +1,16 @@
+[package]
+name = "ls_tone"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Langsommar's texture toning, baked offline (2026-11-20): the one image decoder the engine reads every texture with, the colour operations a model's albedo is toned by (gain, saturation, hue turn, tint, in linear light), the table of which master becomes which baked file, and the bake that writes them under game/assets/toned/. The engine loads those files as they are; no shader tones a texture."
+
+[dependencies]
+png = "0.18"
+zune-jpeg = "0.5"
+image-webp = "0.2"
+
+[[bin]]
+name = "ls_tone"
+path = "src/main.rs"

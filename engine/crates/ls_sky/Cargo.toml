@@ -1,0 +1,10 @@
+[package]
+name = "ls_sky"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Langsommar's sky clock without an engine: the sun's curve through the game day and the moon's astronomy (once ls_creatures' fliers::sun and moon)."
+
+[dependencies]
+glam = "0.32"

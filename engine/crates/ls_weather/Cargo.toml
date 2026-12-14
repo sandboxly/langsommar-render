@@ -1,0 +1,9 @@
+[package]
+name = "ls_weather"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Langsommar's weather without an engine: the weather map, the cloud clock and the wind (once ls_game's weather.rs; split out so the renderer does not depend on the game's rules)."
+
+[dependencies]

@@ -1,0 +1,9 @@
+[package]
+name = "ls_prof"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Langsommar's profiler: CPU and GPU scopes, counters, allocation tracking, frame history, hitch capture, Perfetto export and a live HTTP dashboard. No dependencies."
+
+[dependencies]

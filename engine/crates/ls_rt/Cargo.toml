@@ -1,0 +1,16 @@
+[package]
+name = "ls_rt"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Langsommar's ray tracing as plain data, no GPU in it (phase 71, docs/rust-engine.md): the material records the hit shader reads, derived from the engine's own drawers' uniforms; the table of which tier, mask and opacity every species and drawer gets; the instance and geometry rows; the frame block; the stateless seed; and the WGSL prelude generated from all of it."
+
+[dependencies]
+# The records are uploaded as they are: Pod, no hand-written byte packing.
+bytemuck = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# The prelude's structs are parsed and validated by the SAME naga wgpu 30.0.2 compiles shaders
+# with, and their sizes and member offsets compared with the Rust records' (tests/wgsl.rs).
+naga = { version = "=30.0.2", features = ["wgsl-in"] }

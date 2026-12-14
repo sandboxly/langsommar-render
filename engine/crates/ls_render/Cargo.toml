@@ -1,0 +1,37 @@
+[package]
+name = "ls_render"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Langsommar's renderer as a library: the device, the frame's passes (shadows, GTAO, the sky and its clouds, fog, TAA, the grade), the props and their materials, the tracer. The game's layers (terrain, water, plants, building, creatures, weather) stand behind its `World` trait; Material Studio's preview draws with it and no world (matpreview.rs)."
+
+[dependencies]
+ls_prof = { path = "../ls_prof" }
+# Ray tracing as plain data (phase 71): records, tiers, masks, the frame block, the WGSL prelude.
+ls_rt = { path = "../ls_rt" }
+# The one texture decoder (and the baked textures' names).
+ls_tone = { path = "../ls_tone" }
+# The weather's wind and its calm (daylight.rs, sky.rs): engine-free rules with no dependencies.
+ls_weather = { path = "../ls_weather" }
+# The sun's curve and the moon's astronomy (daylight.rs, moon.rs).
+ls_sky = { path = "../ls_sky" }
+# PINNED (phase 70): ray query, BLAS and TLAS are wgpu's EXPERIMENTAL API (behind
+# `ExperimentalFeatures`), and it changes between patch releases (TlasPackage was already removed).
+# A wgpu upgrade is its own phase, with examples/rq_probe.rs run on the Mac and on jupiter. A
+# program embedding this crate (Material Studio) takes the same wgpu.
+wgpu = "=30.0.2"
+glam = { version = "0.32", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
+# The shot's PNG (shot.rs).
+png = "0.18"
+# glb.rs: a glb's JSON chunk.
+serde_json = "1"
+# The profiler overlay's letters (overlay.rs).
+font8x8 = "0.3"
+
+[dev-dependencies]
+# The tracer's kernels validated and written as MSL in the tests (rt/mod.rs): the version wgpu
+# 30.0.2 compiles them with.
+naga = { version = "=30.0.2", features = ["wgsl-in", "msl-out"] }
