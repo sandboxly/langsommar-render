@@ -6,7 +6,9 @@ the live previews that Material Studio and Arbor Studio draw with it.
 
 This repository is generated from the game's own tree, which is not public, and keeps its layout:
 the crates are under `engine/crates/`. Arbor Studio and Material Studio link `ls_render` by path,
-expecting this repository checked out at `../gamedev/langsommar` beside them.
+expecting this repository checked out at `../gamedev/langsommar` beside them. `game/data/` holds
+the files the renderer reads at runtime (the milky way, the stars, the clouds, the moon); point
+`LS_GAME_DIR` at `game/` when the program runs from elsewhere.
 
 | Crate | What it is |
 |---|---|
